@@ -19,7 +19,7 @@ VIRUS_COLORS = {
     "HCV": "#0D9488",   # deep teal
     "HDV": "#7C3AED",   # vivid violet
     "HEV": "#65A30D",   # lime green
-    "RECOMBINANT": "#8B5CF6",
+    "RECOMBINANT": "#D64550",
     "DANGER": "#EF4444",
 }
 
@@ -92,6 +92,22 @@ _GENOTYPE_KEY_ORDER = list("ABCDEFGHIJKLMNOP") + [str(i) for i in range(1, 9)]
 _GENOTYPE_COLOR_LOOKUP = dict(
     zip(_GENOTYPE_KEY_ORDER, _distinct_hue_colors(len(_GENOTYPE_KEY_ORDER)))
 )
+_GENOTYPE_COLOR_LOOKUP.update({
+    key: color
+    for keys, color in (
+        ("A1", "#EAB308"),
+        ("B2", "#F4846F"),
+        ("C3", "#2A9D8F"),
+        ("D4", "#E76F51"),
+        ("E5", "#457B9D"),
+        ("F6", "#9D4EDD"),
+        ("G", "#C94A7C"),
+        ("H7", "#6B8E23"),
+        ("I8", "#2B4C7E"),
+        ("J", "#7E8CE0"),
+    )
+    for key in keys
+})
 
 
 def genotype_palette(prefix, base_hex, keys):
@@ -155,6 +171,8 @@ def register_theme():
             paper_bgcolor="rgba(0,0,0,0)",
             plot_bgcolor="rgba(0,0,0,0)",
             font=dict(family=FONT_SANS, color=TEXT_DIM, size=12),
+            dragmode=False,
+            modebar=dict(remove=["zoom2d", "zoomIn2d", "zoomOut2d", "zoomInGeo", "zoomOutGeo"]),
             title=dict(font=dict(family=FONT_DISPLAY, color=TEXT, size=16, weight="bold")),
             colorway=[
                 VIRUS_COLORS["HBV"],

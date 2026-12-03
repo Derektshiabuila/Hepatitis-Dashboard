@@ -1,5 +1,5 @@
 import dash
-from dash import html, register_page, dcc, Input, Output, State, dash_table, callback
+from dash import ALL, html, register_page, dcc, Input, Output, State, dash_table, callback
 import dash_bootstrap_components as dbc
 import plotly.express as px
 import plotly.graph_objects as go
@@ -15,6 +15,7 @@ import json
 from dash.exceptions import PreventUpdate
 from plotly.subplots import make_subplots
 import plotly.io as pio
+from plotly.colors import sample_colorscale
 
 from hep_theme import (
     VIRUS_COLORS, sequential_scale, genotype_palette,
@@ -33,7 +34,6 @@ register_page(__name__, path="/dashboard", name="Dashboard")
 from data_loader import load_and_preprocess_data
 from user_sequence_analysis import (
     USER_SEQ_STORES,
-    user_seq_tab_button,
     user_seq_tab_content,
 )
 
@@ -70,7 +70,8 @@ def _stepped_colorscale(colors):
         scale.append([(i + 1) / n, c])
     return scale
 
-SEQUENCE_COUNT_COLORS = ["#EAF2FB", "#C3DBF2", "#9AC2E8", "#6FA8DC", "#3D7FC4", "#1F5FA8", "#123F73", "#0A2647"]
+MAP_COLOR_SCALE = [[0, "#74B3A8"], [0.5, "#488E8C"], [1, "#223843"]]
+SEQUENCE_COUNT_COLORS = ["#EAF2FB", *sample_colorscale(MAP_COLOR_SCALE, [i / 6 for i in range(7)])]
 SEQUENCE_COUNT_STEPPED_COLORSCALE = _stepped_colorscale(SEQUENCE_COUNT_COLORS)
 
 # Initialize data store (will be loaded on first access)
@@ -816,6 +817,25 @@ def _add_single_box_legend(fig: go.Figure, colors: list[str], labels: list[str],
     )
 
 
+def _place_legend_below_map(fig: go.Figure, height: int = 390) -> go.Figure:
+    """Let Plotly reserve space below the map for a wrapping legend."""
+    fig.update_layout(
+        height=height,
+        dragmode="pan",
+        margin=dict(b=12, autoexpand=True),
+        legend=dict(
+            orientation="h",
+            x=0.5, xanchor="center",
+            y=-0.02, yanchor="top",
+            bgcolor="rgba(0,0,0,0)",
+            borderwidth=0,
+            itemclick=False,
+            itemdoubleclick=False,
+        ),
+    )
+    return fig
+
+
 def _bin_continuous_series(z_series, is_pct=False, max_bins=5):
     """Bin continuous numerical data into discrete steps for single box legend rendering."""
     s = pd.Series(z_series).dropna()
@@ -827,14 +847,12 @@ def _bin_continuous_series(z_series, is_pct=False, max_bins=5):
     if num_bins == 1:
         val = s_pos.iloc[0]
         lbl = f"{val:.1f}%" if is_pct else f"{val:,.0f}"
-        return pd.Series(0, index=s.index), [SEQUENCE_COUNT_COLORS[0]], [lbl]
+        return pd.Series(0, index=s.index), [MAP_COLOR_SCALE[0][1]], [lbl]
     
     ranks = s_pos.rank(method="first")
     bins = pd.qcut(ranks, q=num_bins, labels=False, duplicates="drop")
     
-    color_indices = [int(i * (len(SEQUENCE_COUNT_COLORS) - 1) / max(1, num_bins - 1)) for i in range(num_bins)]
-    step_colors = [SEQUENCE_COUNT_COLORS[idx] for idx in color_indices]
-    
+    step_colors = sample_colorscale(MAP_COLOR_SCALE, [i / (num_bins - 1) for i in range(num_bins)])
     def _fmt_short(num):
         if is_pct:
             return f"{num:.1f}%"
@@ -929,42 +947,6 @@ def create_world_map(
             )
             return fig
         
-        # Apply logarithmic transformation safely
-        valid_nonzero["log_value"] = np.log10(valid_nonzero["Metric_raw"])
-        
-        # Determine appropriate min/max for color scale
-        if valid_nonzero["log_value"].notna().any():
-            vmin = float(valid_nonzero["log_value"].min())
-            vmax = float(valid_nonzero["log_value"].max())
-            
-            # Add some padding
-            vmin = max(0, vmin - 0.5)  # Don't go below 0
-            vmax = vmax + 0.5
-            
-            print(f"Map debug - Log range: {vmin} to {vmax}")
-        else:
-            vmin, vmax = 3.0, 8.0  # Default range
-            print(f"Map debug - Using default log range: {vmin} to {vmax}")
-        
-        # Use appropriate color scale based on virus type
-        
-        if virus_type == "HBV":
-            colorscale = SEQUENCE_COUNT_STEPPED_COLORSCALE
-        elif virus_type == "HCV":
-            colorscale = SEQUENCE_COUNT_STEPPED_COLORSCALE
-        else:
-            colorscale = SEQUENCE_COUNT_STEPPED_COLORSCALE
-        
-        # Determine colorbar title from map_title
-        if "Prevalence" in map_title:
-            colorbar_title = "Prevalence (Log10)"
-        elif "Incidence" in map_title:
-            colorbar_title = "Incidence (Log10)"
-        elif "Deaths" in map_title:
-            colorbar_title = "Deaths (Log10)"
-        else:
-            colorbar_title = "Value (Log10)"
-        
         # Bin continuous values for single-box legend
         bins, step_colors, tick_labels = _bin_continuous_series(
             valid_nonzero["Metric_raw"],
@@ -975,17 +957,16 @@ def create_world_map(
             go.Choropleth(
                 locations=valid_nonzero["Country_standard"],
                 locationmode="country names",
-                z=valid_nonzero["log_value"],
-                zmin=vmin,
-                zmax=vmax,
-                colorscale=SEQUENCE_COUNT_STEPPED_COLORSCALE,
+                z=bins,
+                zmin=-0.5,
+                zmax=len(step_colors) - 0.5,
+                colorscale=_stepped_colorscale(step_colors),
                 showscale=False,
                 marker_line_color="rgba(0,0,0,0.3)",
                 marker_line_width=0.5,
                 hovertemplate=(
                     "<b>%{location}</b><br>" +
-                    "Value: %{customdata:,.0f}<br>" +
-                    "Log10: %{z:.2f}<extra></extra>"
+                    "Value: %{customdata:,.2f}<extra></extra>"
                 ),
                 customdata=valid_nonzero["Metric_raw"].values,
             )
@@ -994,9 +975,10 @@ def create_world_map(
     
     # PER MILLION MODE
     elif display_mode == "PerMillion":
-        bins_pm = [0, 0.01, 0.1, 1, 10, 100, 1000, 10000, float("inf")]
+        bins_pm = [0, 0.1, 1, 10, 100, 1000, 10000, float("inf")]
         labels_pm = ["0", "<0.1", "0.1–1", "1–10", "10–100", "100–1K", "1K–10K", "10K+"]
-        valid["bin_pm"] = pd.cut(valid["Metric_raw"], bins=bins_pm, labels=labels_pm, include_lowest=True, right=False)
+        positive_bins = pd.cut(valid["Metric_raw"], bins=bins_pm, labels=labels_pm[1:], right=False)
+        valid["bin_pm"] = positive_bins.cat.add_categories(["0"]).mask(valid["Metric_raw"].eq(0), "0")
         bin_to_idx_pm = {lab: i for i, lab in enumerate(labels_pm)}
         valid["z_value_pm"] = valid["bin_pm"].map(bin_to_idx_pm)
 
@@ -1010,8 +992,8 @@ def create_world_map(
                 locations=locations,
                 locationmode="country names",
                 z=z_numeric,
-                zmin=0,
-                zmax=len(labels_pm) - 1,
+                zmin=-0.5,
+                zmax=len(labels_pm) - 0.5,
                 colorscale=SEQUENCE_COUNT_STEPPED_COLORSCALE,
                 showscale=False,
                 marker_line_color="rgba(0,0,0,0.3)",
@@ -1045,8 +1027,8 @@ def create_world_map(
                 locations=locations,
                 locationmode="country names",
                 z=z_numeric,
-                zmin=0,
-                zmax=len(labels) - 1,
+                zmin=-0.5,
+                zmax=len(labels) - 0.5,
                 colorscale=colorscale,
                 showscale=False,
                 marker_line_color="rgba(0,0,0,0.3)",
@@ -1062,7 +1044,7 @@ def create_world_map(
 
     # genotype overlay markers (only show for sequence data, not IHME data)
     if display_mode != "ihme":
-        lons, lats, texts, sizes = [], [], [], []
+        lons, lats, texts, sizes, marker_countries = [], [], [], [], []
         for country in df["Country_standard"].dropna().unique():
             subset = country_genotype_counts[country_genotype_counts["Country_standard"] == country]
             subset = subset[subset["Count"] > 0]
@@ -1076,6 +1058,7 @@ def create_world_map(
                 f"{row.genotype}: {row.Count} ({row.Count/total:.1%})" for _, row in subset.sort_values("Count", ascending=False).iterrows()
             )
             texts.append(f"<b>{country}</b><br>Total: {total}<br>{genotype_text}")
+            marker_countries.append(country)
             lats.append(lat)
             lons.append(lon)
             sizes.append(10 + min(20, total ** 0.2))
@@ -1086,6 +1069,7 @@ def create_world_map(
                     lon=lons,
                     lat=lats,
                     text=texts,
+                    customdata=marker_countries,
                     hoverinfo="text",
                     mode="markers",
                     marker=dict(size=sizes, color="lightgrey", opacity=0.7, line=dict(width=1.5, color="black")),
@@ -1106,6 +1090,7 @@ def create_world_map(
     )
     fig.update_layout(
         height=height,
+        dragmode="pan",
         margin=dict(t=0, b=0, l=0, r=0),
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
@@ -1200,8 +1185,9 @@ def create_coverage_map(
         else:
             tick_labels.append(f"Bin {b+1}")
     
-    color_indices = [int(i * (len(SEQUENCE_COUNT_COLORS) - 1) / max(1, len(tick_labels) - 1)) for i in range(len(tick_labels))]
-    step_colors = [SEQUENCE_COUNT_COLORS[idx] for idx in color_indices]
+    step_colors = sample_colorscale(
+        MAP_COLOR_SCALE, [i / max(1, len(tick_labels) - 1) for i in range(len(tick_labels))]
+    )
 
     fig = go.Figure()
     
@@ -1209,9 +1195,9 @@ def create_coverage_map(
         locations=plot_data["Country_standard"],
         locationmode="country names",
         z=plot_data["z_value"],
-        zmin=0,
-        zmax=len(tick_labels) - 1,
-        colorscale=SEQUENCE_COUNT_STEPPED_COLORSCALE,
+        zmin=-0.5,
+        zmax=len(tick_labels) - 0.5,
+        colorscale=_stepped_colorscale(step_colors),
         showscale=False,
         marker_line_color="rgba(0,0,0,0.3)",
         marker_line_width=0.5,
@@ -1248,6 +1234,7 @@ def create_coverage_map(
     )
     fig.update_layout(
         height=height,
+        dragmode="pan",
         margin=dict(t=0, b=0, l=0, r=0),
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
@@ -1567,6 +1554,23 @@ def make_genotype_bar(
     # Add missing categories as zero so the axis is complete
     base = pd.DataFrame({"genotype": target_order})
     agg = base.merge(agg, on="genotype", how="left").fillna({y_col: 0, "Total": 0})
+
+    if display_mode == "percent":
+        displayed_total = agg["Total"].sum()
+        if displayed_total <= 0:
+            return _empty_plot("No sequences in the displayed genotype categories")
+        breakdown = agg.loc[agg["Total"] > 0].copy()
+        breakdown["Percentage"] = 100 * breakdown["Total"] / displayed_total
+        figure = px.bar(
+            breakdown, x="genotype", y="Percentage", color="genotype",
+            color_discrete_map=genotype_colors, custom_data=["Total"],
+            labels={"genotype": "Genotype", "Percentage": "Share of displayed sequences (%)"},
+        )
+        figure.update_traces(
+            hovertemplate="<b>%{x}</b><br>%{y:.1f}% · %{customdata[0]:,} sequences<extra></extra>",
+        )
+        figure.update_layout(showlegend=False, yaxis=dict(rangemode="tozero", ticksuffix="%"))
+        return figure
 
     # Remove any genotypes that don't exist in our data (all zeros)
     agg = agg[agg[y_col] > 0] if len(agg[agg[y_col] > 0]) > 0 else agg
@@ -2547,7 +2551,7 @@ def create_country_stacked_bar(df, selected_virus, selected_regions=None, select
     fig.update_layout(
         height=500,
         xaxis_title="Country",
-        xaxis=dict(fixedrange=True, categoryorder='total descending'),
+        xaxis=dict(fixedrange=True, categoryorder="total descending", automargin=True),
         yaxis_title="Number of Sequences",
         yaxis=dict(range=[0, None], fixedrange=True, rangemode="nonnegative"),
         legend=dict(
@@ -2857,7 +2861,7 @@ def create_mutation_map(mutation_df, coord_lookup, virus_type, mutation_type=Non
             locations=country_mutations["Country_standard"],
             locationmode="country names",
             z=country_mutations["mutation_count"],
-            colorscale="Reds",
+            colorscale=MAP_COLOR_SCALE,
             marker_line_color="rgba(0,0,0,0.3)",
             marker_line_width=0.5,
             hovertemplate="<b>%{location}</b><br>Mutations: %{z}<extra></extra>"
@@ -2998,52 +3002,210 @@ def build_filter_bar_with_logo():
     return [header_bar]
 
 
-def build_section_selector():
-    """Section selector tabs aligned with the main dashboard content width."""
-    return html.Div(
-        className="hep-section-selector-container",
-        children=[
-            html.Div(
-                dbc.ButtonGroup(
-                    [
-                        dbc.Button(
-                            [html.I(className="fa-solid fa-map-location-dot me-2"), "Surveillance Map"],
-                            id="tab-overview",
-                            n_clicks=1,
-                            className="hep-section-tab-btn active",
+def build_shared_filters():
+    return html.Details(
+        [
+            html.Summary("Dashboard filters", className="fw-bold"),
+            html.Div([
+                # Virus Dropdown
+                html.Div([
+                    html.Label("VIRUS", className="hep-filter-label fw-bold small text-muted mb-1"),
+                    dcc.Dropdown(
+                        id="virus-dropdown",
+                        options=[
+                            {"label": "Hepatitis B (HBV)", "value": "HBV"},
+                            {"label": "Hepatitis C (HCV)", "value": "HCV"},
+                            {"label": "Hepatitis E (HEV)", "value": "HEV"},
+                            {"label": "Hepatitis A (HAV)", "value": "HAV", "disabled": True},
+                            {"label": "Hepatitis D (HDV)", "value": "HDV", "disabled": True},
+                        ],
+                        value="HBV",
+                        clearable=False,
+                        className="hep-dropdown",
+                    ),
+                ]),
+
+                # Region Dropdown
+                html.Div([
+                    html.Label("REGION", className="hep-filter-label fw-bold small text-muted mb-1"),
+                    dcc.Dropdown(
+                        id="continent-dropdown",
+                        multi=True,
+                        placeholder="All regions",
+                        className="hep-dropdown",
+                    ),
+                ]),
+
+                # Country Dropdown
+                html.Div([
+                    html.Label("COUNTRY", className="hep-filter-label fw-bold small text-muted mb-1"),
+                    dcc.Dropdown(
+                        id="country-dropdown",
+                        multi=True,
+                        placeholder="All countries",
+                        className="hep-dropdown",
+                    ),
+                ]),
+
+                # Genotype Dropdown
+                html.Div([
+                    html.Label("GENOTYPE", className="hep-filter-label fw-bold small text-muted mb-1"),
+                    dcc.Dropdown(
+                        id="genotype-dropdown",
+                        multi=True,
+                        placeholder="All genotypes",
+                        className="hep-dropdown",
+                    ),
+                ]),
+
+                # Year Range Slider & Inputs
+                html.Div([
+                    html.Div([
+                        html.Label("COLLECTION YEAR", className="hep-filter-label fw-bold small text-muted mb-1"),
+                        html.Div([
+                            dcc.Input(
+                                id="year-start-input",
+                                type="number",
+                                min=1963,
+                                max=2025,
+                                value=1963,
+                                className="form-control form-control-sm text-center px-1 hep-year-input",
+                                style={"width": "58px", "fontSize": "0.78rem"}
+                            ),
+                            html.Span("–", className="text-muted small px-1 fw-bold"),
+                            dcc.Input(
+                                id="year-end-input",
+                                type="number",
+                                min=1963,
+                                max=2025,
+                                value=2025,
+                                className="form-control form-control-sm text-center px-1 hep-year-input",
+                                style={"width": "58px", "fontSize": "0.78rem"}
+                            ),
+                        ], className="d-flex align-items-center me-1"),
+                    ], className="d-flex justify-content-between align-items-center mb-1"),
+                    dcc.RangeSlider(
+                        id="year-range-slider",
+                        min=1963,
+                        max=2025,
+                        step=1,
+                        value=[1963, 2025],
+                        marks={1963: "1963", 1990: "1990", 2025: "2025"},
+                        className="hep-range-slider",
+                    ),
+                ], className="hep-collection-years"),
+
+                # Search Bar
+                html.Div([
+                    html.Label("SEARCH", className="hep-filter-label fw-bold small text-muted mb-1"),
+                    dbc.InputGroup([
+                        dbc.Input(
+                            id="global-search-input",
+                            type="text",
+                            placeholder="GenBank ID...",
+                            className="form-control-sm",
                         ),
                         dbc.Button(
-                            [html.I(className="fa-solid fa-chart-line me-2"), "Epidemiology"],
-                            id="tab-epidemiology",
-                            n_clicks=0,
-                            className="hep-section-tab-btn",
+                            html.I(className="fa-solid fa-magnifying-glass"),
+                            id="global-search-btn",
+                            color="primary",
+                            size="sm",
                         ),
-                        dbc.Button(
-                            [html.I(className="fa-solid fa-chart-pie me-2"), "Genotypes"],
-                            id="tab-genotypes",
-                            n_clicks=0,
-                            className="hep-section-tab-btn",
-                        ),
-                        dbc.Button(
-                            [html.I(className="fa-solid fa-dna me-2"), "Mutations"],
-                            id="tab-mutations",
-                            n_clicks=0,
-                            className="hep-section-tab-btn",
-                        ),
-                        dbc.Button(
-                            [html.I(className="fa-solid fa-vial me-2"), "My sequences"],
-                            id="tab-user-seq",
-                            n_clicks=0,
-                            className="hep-section-tab-btn",
-                        ),
-                    ],
-                    className="w-100 justify-content-center flex-wrap gap-2",
-                ),
-                className="mx-auto",
-                style={"maxWidth": "1400px"},
-            )
+                    ]),
+                ]),
+
+                # Action Buttons: Export & Reset
+                html.Div([
+                    dbc.Button(
+                        [html.I(className="fa-solid fa-download me-1"), "Export"],
+                        id="btn-download-data",
+                        color="outline-secondary",
+                        size="sm",
+                        className="fw-bold",
+                    ),
+                    dbc.Button(
+                        [html.I(className="fa-solid fa-rotate-left me-1"), "Reset"],
+                        id="btn-reset-filters",
+                        color="outline-danger",
+                        size="sm",
+                        className="fw-bold",
+                    ),
+                ], className="d-flex gap-2"),
+            ], className="hep-shared-filter-grid"),
         ],
+        id="common-filters",
+        open=True,
+        className="hep-shared-filters shadow-sm rounded-3",
     )
+
+
+def build_section_selector():
+    sections = (
+        ("overview", "Surveillance Map"),
+        ("epidemiology", "Epidemiology"),
+        ("genotypes", "Genotypes"),
+    )
+    return html.Nav(
+        [
+            html.Div([
+                html.Button(
+                    label,
+                    id=f"tab-{section}",
+                    type="button",
+                    className="btn hep-section-tab-btn",
+                    **{"aria-controls": f"{section}-content"},
+                )
+                for section, label in sections
+            ], className="hep-surveillance-links"),
+            html.Div([
+                dbc.Button("Mutations", id="tab-mutations", className="hep-section-tab-btn"),
+                dbc.Button("My sequences", id="tab-user-seq", className="hep-section-tab-btn"),
+                html.A("Filters", href="#common-filters", className="btn hep-section-tab-btn"),
+            ], className="hep-workflow-links"),
+        ],
+        id="dashboard-section-nav",
+        className="hep-dashboard-section-nav",
+        **{"aria-label": "Dashboard sections"},
+    )
+
+
+COUNTRY_MAP_IDS = (
+    "genotype-map",
+    "gho-burden-map",
+    "epi-coverage-map-graph",
+    "geno-distribution-map-graph",
+    "mut-geo-map-graph",
+)
+COUNTRY_MAP_CONFIG = {
+    "scrollZoom": False,
+    "displayModeBar": True,
+    "displaylogo": False,
+    "modeBarButtonsToRemove": ["select2d", "lasso2d"],
+}
+
+
+def build_country_map(map_id, *, height=None):
+    return html.Div([
+        dcc.Loading(
+            dcc.Graph(
+                id=map_id,
+                config=COUNTRY_MAP_CONFIG,
+                style={"height": height} if height else {},
+            ),
+            type="circle",
+        ),
+        html.Div([
+            html.Small("Click a shaded country to select or clear it.", className="hep-meta-text"),
+            dbc.Button(
+                "Clear country",
+                id={"type": "clear-map-country", "map": map_id},
+                type="button",
+                color="link",
+                size="sm",
+                className="p-0",
+            ),
+        ], className="d-flex align-items-baseline justify-content-between flex-wrap gap-2 mt-2"),
+    ])
 
 
 def build_overview_summary_cards():
@@ -3150,15 +3312,22 @@ def create_dashboard_layout():
     main_children = [
         *build_filter_bar_with_logo(),
 
-        # Section Selector Tabs at the top of main dashboard layout
+        html.Div([
+            html.Header([
+                html.H1(id="dashboard-page-title", className="mb-1"),
+                html.P(id="dashboard-page-subtitle", className="hep-meta-text mb-0"),
+            ], className="hep-dashboard-intro"),
+            build_shared_filters(),
+        ], className="hep-dashboard-masthead"),
         build_section_selector(),
 
         # === TAB 1: SURVEILLANCE MAP (OVERVIEW CONTENT) ===
-        html.Div(
+        html.Section(
             id="overview-content",
-            className="pb-5",
-            style={"paddingBottom": "80px"},
+            className="hep-dashboard-section",
+            **{"aria-labelledby": "overview-heading"},
             children=[
+                html.H2("Surveillance Map", id="overview-heading", tabIndex=-1),
                 # LEVEL 1: WHAT DOES THIS DATASET CONTAIN? — Summary KPI Cards (Full Width)
                 dbc.Row(
                     [
@@ -3170,7 +3339,7 @@ def create_dashboard_layout():
                                         [
                                             html.Div(
                                                 html.I(className="fa-solid fa-dna text-primary fs-4"),
-                                                className="p-2 bg-primary-subtle text-primary rounded-3 me-3 d-flex align-items-center justify-content-center flex-shrink-0",
+                                                className="p-2 hep-kpi-icon bg-primary-subtle text-primary rounded-3 me-3 d-flex align-items-center justify-content-center flex-shrink-0",
                                                 style={"width": "44px", "height": "44px"}
                                             ),
                                             html.Div([
@@ -3183,7 +3352,7 @@ def create_dashboard_layout():
                                 ]),
                                 className="hep-kpi-card shadow-sm border-0 bg-white rounded-3 h-100"
                             ),
-                            xs=12, sm=6, lg=3, className="mb-3 mb-lg-0"
+                            xs=6, lg=3, className="mb-3 mb-lg-0"
                         ),
                         # KPI 2: Countries Represented
                         dbc.Col(
@@ -3193,7 +3362,7 @@ def create_dashboard_layout():
                                         [
                                             html.Div(
                                                 html.I(className="fa-solid fa-earth-americas text-success fs-4"),
-                                                className="p-2 bg-success-subtle text-success rounded-3 me-3 d-flex align-items-center justify-content-center flex-shrink-0",
+                                                className="p-2 hep-kpi-icon bg-success-subtle text-success rounded-3 me-3 d-flex align-items-center justify-content-center flex-shrink-0",
                                                 style={"width": "44px", "height": "44px"}
                                             ),
                                             html.Div([
@@ -3206,7 +3375,7 @@ def create_dashboard_layout():
                                 ]),
                                 className="hep-kpi-card shadow-sm border-0 bg-white rounded-3 h-100"
                             ),
-                            xs=12, sm=6, lg=3, className="mb-3 mb-lg-0"
+                            xs=6, lg=3, className="mb-3 mb-lg-0"
                         ),
                         # KPI 3: Unique Genotypes
                         dbc.Col(
@@ -3216,7 +3385,7 @@ def create_dashboard_layout():
                                         [
                                             html.Div(
                                                 html.I(className="fa-solid fa-microscope text-info fs-4"),
-                                                className="p-2 bg-info-subtle text-info rounded-3 me-3 d-flex align-items-center justify-content-center flex-shrink-0",
+                                                className="p-2 hep-kpi-icon bg-info-subtle text-info rounded-3 me-3 d-flex align-items-center justify-content-center flex-shrink-0",
                                                 style={"width": "44px", "height": "44px"}
                                             ),
                                             html.Div([
@@ -3229,7 +3398,7 @@ def create_dashboard_layout():
                                 ]),
                                 className="hep-kpi-card shadow-sm border-0 bg-white rounded-3 h-100"
                             ),
-                            xs=12, sm=6, lg=3, className="mb-3 mb-lg-0"
+                            xs=6, lg=3, className="mb-3 mb-lg-0"
                         ),
                         # KPI 4: Date Range
                         dbc.Col(
@@ -3239,7 +3408,7 @@ def create_dashboard_layout():
                                         [
                                             html.Div(
                                                 html.I(className="fa-solid fa-calendar-days text-warning fs-4"),
-                                                className="p-2 bg-warning-subtle text-warning rounded-3 me-3 d-flex align-items-center justify-content-center flex-shrink-0",
+                                                className="p-2 hep-kpi-icon bg-warning-subtle text-warning rounded-3 me-3 d-flex align-items-center justify-content-center flex-shrink-0",
                                                 style={"width": "44px", "height": "44px"}
                                             ),
                                             html.Div([
@@ -3252,7 +3421,7 @@ def create_dashboard_layout():
                                 ]),
                                 className="hep-kpi-card shadow-sm border-0 bg-white rounded-3 h-100"
                             ),
-                            xs=12, sm=6, lg=3, className="mb-3 mb-lg-0"
+                            xs=6, lg=3, className="mb-3 mb-lg-0"
                         ),
                     ],
                     className="mb-4 g-3 mx-auto",
@@ -3262,153 +3431,6 @@ def create_dashboard_layout():
                 # LEVEL 2: WHERE ARE THE SEQUENCES AND HOW CAN I INTERROGATE THEM? — Compact Filters (Left) + Map (Right)
                 dbc.Row(
                     [
-                        # LEFT: Compact Vertical Filter Card Aligned with Map
-                        dbc.Col(
-                            [
-                                dbc.Card(
-                                    [
-                                        dbc.CardBody([
-                                            html.Div([
-                                                html.I(className="fa-solid fa-sliders text-primary me-2"),
-                                                html.Span("Filters", className="fw-extrabold small tracking-wider text-dark"),
-                                            ], className="d-flex align-items-center mb-3 pb-2 border-bottom"),
-
-                                            # Virus Dropdown
-                                            html.Div([
-                                                html.Label("VIRUS", className="hep-filter-label fw-bold small text-muted mb-1"),
-                                                dcc.Dropdown(
-                                                    id="virus-dropdown",
-                                                    options=[
-                                                        {"label": "Hepatitis B (HBV)", "value": "HBV"},
-                                                        {"label": "Hepatitis C (HCV)", "value": "HCV"},
-                                                        {"label": "Hepatitis E (HEV)", "value": "HEV"},
-                                                        {"label": "Hepatitis A (HAV)", "value": "HAV", "disabled": True},
-                                                        {"label": "Hepatitis D (HDV)", "value": "HDV", "disabled": True},
-                                                    ],
-                                                    value="HBV",
-                                                    clearable=False,
-                                                    className="hep-dropdown mb-3",
-                                                ),
-                                            ]),
-
-                                            # Region Dropdown
-                                            html.Div([
-                                                html.Label("REGION", className="hep-filter-label fw-bold small text-muted mb-1"),
-                                                dcc.Dropdown(
-                                                    id="continent-dropdown",
-                                                    multi=True,
-                                                    placeholder="All regions",
-                                                    className="hep-dropdown mb-3",
-                                                ),
-                                            ]),
-
-                                            # Country Dropdown
-                                            html.Div([
-                                                html.Label("COUNTRY", className="hep-filter-label fw-bold small text-muted mb-1"),
-                                                dcc.Dropdown(
-                                                    id="country-dropdown",
-                                                    multi=True,
-                                                    placeholder="All countries",
-                                                    className="hep-dropdown mb-3",
-                                                ),
-                                            ]),
-
-                                            # Genotype Dropdown
-                                            html.Div([
-                                                html.Label("GENOTYPE", className="hep-filter-label fw-bold small text-muted mb-1"),
-                                                dcc.Dropdown(
-                                                    id="genotype-dropdown",
-                                                    multi=True,
-                                                    placeholder="All genotypes",
-                                                    className="hep-dropdown mb-3",
-                                                ),
-                                            ]),
-
-                                            # Year Range Slider & Inputs
-                                            html.Div([
-                                                html.Div([
-                                                    html.Label("YEAR RANGE", className="hep-filter-label fw-bold small text-muted mb-1"),
-                                                    html.Div([
-                                                        dcc.Input(
-                                                            id="year-start-input",
-                                                            type="number",
-                                                            min=1963,
-                                                            max=2025,
-                                                            value=1963,
-                                                            className="form-control form-control-sm text-center px-1 hep-year-input",
-                                                            style={"width": "58px", "fontSize": "0.78rem"}
-                                                        ),
-                                                        html.Span("–", className="text-muted small px-1 fw-bold"),
-                                                        dcc.Input(
-                                                            id="year-end-input",
-                                                            type="number",
-                                                            min=1963,
-                                                            max=2025,
-                                                            value=2025,
-                                                            className="form-control form-control-sm text-center px-1 hep-year-input",
-                                                            style={"width": "58px", "fontSize": "0.78rem"}
-                                                        ),
-                                                    ], className="d-flex align-items-center me-1"),
-                                                ], className="d-flex justify-content-between align-items-center mb-1"),
-                                                dcc.RangeSlider(
-                                                    id="year-range-slider",
-                                                    min=1963,
-                                                    max=2025,
-                                                    step=1,
-                                                    value=[1963, 2025],
-                                                    marks={1963: "1963", 1990: "1990", 2010: "2010", 2025: "2025"},
-                                                    className="hep-range-slider mb-3",
-                                                ),
-                                            ]),
-
-                                            # Search Bar
-                                            html.Div([
-                                                html.Label("SEARCH", className="hep-filter-label fw-bold small text-muted mb-1"),
-                                                dbc.InputGroup([
-                                                    dbc.Input(
-                                                        id="global-search-input",
-                                                        type="text",
-                                                        placeholder="GenBank ID...",
-                                                        className="form-control-sm",
-                                                    ),
-                                                    dbc.Button(
-                                                        html.I(className="fa-solid fa-magnifying-glass"),
-                                                        id="global-search-btn",
-                                                        color="primary",
-                                                        size="sm",
-                                                    ),
-                                                ], className="mb-3"),
-                                            ]),
-
-                                            # Action Buttons: Export & Reset
-                                            html.Div([
-                                                dbc.Button(
-                                                    [html.I(className="fa-solid fa-download me-1"), "Export"],
-                                                    id="btn-download-data",
-                                                    color="outline-secondary",
-                                                    size="sm",
-                                                    className="w-50 me-1 fw-bold",
-                                                ),
-                                                dbc.Button(
-                                                    [html.I(className="fa-solid fa-rotate-left me-1"), "Reset"],
-                                                    id="btn-reset-filters",
-                                                    color="outline-danger",
-                                                    size="sm",
-                                                    className="w-50 ms-1 fw-bold",
-                                                ),
-                                            ], className="d-flex justify-content-between pt-2 border-top mt-auto"),
-                                        ], className="p-3 d-flex flex-column gap-2 w-100", style={"display": "flex", "flexDirection": "column"})
-                                    ],
-                                    className="h-100 shadow-sm border-0 bg-white rounded-3",
-                                    id="common-filters"
-                                )
-                            ],
-                            xs=12,
-                            md=4,
-                            lg=3,
-                            xl=3,
-                            className="mb-4 mb-md-0 d-flex flex-column",
-                        ),
                         # RIGHT: Global Distribution Map
                         dbc.Col(
                             [
@@ -3419,20 +3441,9 @@ def create_dashboard_layout():
                                                 # Compact map header
                                                 dbc.Row(
                                                     [
-                                                        # LEFT: title + update date
                                                         dbc.Col(
                                                             [
-                                                                html.H4(
-                                                                    id="dashboard-page-title",
-                                                                    className="mb-0 fw-bold fs-6 text-dark"
-                                                                ),
-                                                                html.Small(
-                                                                    id="dashboard-page-subtitle",
-                                                                    className="text-secondary",
-                                                                    style={"fontSize": "0.76rem"}
-                                                                ),
-                        
-                                                                # Keep callback target but don't display
+                                                                html.H3("Sequences by location", className="hep-card-title mb-0"),
                                                                 html.Div(
                                                                     id="map-title-sub",
                                                                     style={"display": "none"}
@@ -3529,17 +3540,7 @@ def create_dashboard_layout():
                                                 ),
                         
                                                 # Map
-                                                dcc.Loading(
-                                                    dcc.Graph(
-                                                        id="genotype-map",
-                                                        config={
-                                                            "displayModeBar": True,
-                                                            "displaylogo": False
-                                                        },
-                                                        style={"height": "480px"},
-                                                    ),
-                                                    type="circle",
-                                                ),
+                                                build_country_map("genotype-map", height="480px"),
                                             ],
                                             className="px-3 pt-2 pb-2",
                                         )
@@ -3548,9 +3549,6 @@ def create_dashboard_layout():
                                 )
                             ],
                             xs=12,
-                            md=8,
-                            lg=8,
-                            xl=9,
                             className="d-flex flex-column",
                         ),
                     ],
@@ -3686,6 +3684,7 @@ def create_dashboard_layout():
                                                 dcc.Loading(
                                                     html.Div(
                                                         id="homepage-priority-table-summary",
+                                                        className="hep-table-content",
                                                         style={"minHeight": "300px"},
                                                     ),
                                                     type="circle",
@@ -3707,8 +3706,9 @@ def create_dashboard_layout():
             ],
         ),
         # === TAB 2: EPIDEMIOLOGY CONTENT ===
-        html.Div(id="epidemiology-content", className="pb-5", style={"display": "none", "paddingBottom": "80px"}, children=[
-            
+        html.Section(id="epidemiology-content", className="hep-dashboard-section",
+                     **{"aria-labelledby": "epidemiology-heading"}, children=[
+            html.H2("Epidemiology", id="epidemiology-heading", tabIndex=-1),
             # =========================================================================
             # ROW 1: SUMMARY KPIs (4 Compact Cards: 25% | 25% | 25% | 25%)
             # =========================================================================
@@ -3720,7 +3720,7 @@ def create_dashboard_layout():
                             html.Div([
                                 html.Div(
                                     html.I(className="fa-solid fa-chart-line text-primary fs-4"),
-                                    className="p-2 bg-primary-subtle text-primary rounded-3 me-3 d-flex align-items-center justify-content-center flex-shrink-0",
+                                    className="p-2 hep-kpi-icon bg-primary-subtle text-primary rounded-3 me-3 d-flex align-items-center justify-content-center flex-shrink-0",
                                     style={"width": "44px", "height": "44px"}
                                 ),
                                 html.Div([
@@ -3742,7 +3742,7 @@ def create_dashboard_layout():
                             html.Div([
                                 html.Div(
                                     html.I(className="fa-solid fa-virus text-danger fs-4"),
-                                    className="p-2 bg-danger-subtle text-danger rounded-3 me-3 d-flex align-items-center justify-content-center flex-shrink-0",
+                                    className="p-2 hep-kpi-icon bg-danger-subtle text-danger rounded-3 me-3 d-flex align-items-center justify-content-center flex-shrink-0",
                                     style={"width": "44px", "height": "44px"}
                                 ),
                                 html.Div([
@@ -3764,7 +3764,7 @@ def create_dashboard_layout():
                             html.Div([
                                 html.Div(
                                     html.I(className="fa-solid fa-heart-pulse text-warning fs-4"),
-                                    className="p-2 bg-warning-subtle text-warning rounded-3 me-3 d-flex align-items-center justify-content-center flex-shrink-0",
+                                    className="p-2 hep-kpi-icon bg-warning-subtle text-warning rounded-3 me-3 d-flex align-items-center justify-content-center flex-shrink-0",
                                     style={"width": "44px", "height": "44px"}
                                 ),
                                 html.Div([
@@ -3786,7 +3786,7 @@ def create_dashboard_layout():
                             html.Div([
                                 html.Div(
                                     html.I(className="fa-solid fa-shield-halved text-success fs-4"),
-                                    className="p-2 bg-success-subtle text-success rounded-3 me-3 d-flex align-items-center justify-content-center flex-shrink-0",
+                                    className="p-2 hep-kpi-icon bg-success-subtle text-success rounded-3 me-3 d-flex align-items-center justify-content-center flex-shrink-0",
                                     style={"width": "44px", "height": "44px"}
                                 ),
                                 html.Div([
@@ -3802,6 +3802,15 @@ def create_dashboard_layout():
                 ),
             ], className="g-3 mb-4"),
 
+            dbc.Card(
+                dbc.CardBody([
+                    html.H3("Sequences by collection year", className="hep-card-title mb-1"),
+                    html.P("Genome records matching the dashboard filters.", className="hep-meta-text mb-3"),
+                    dcc.Loading(dcc.Graph(id="epi-sequence-counts", style={"height": "340px"})),
+                ]),
+                className="shadow-sm border-0 bg-white rounded-3 mb-4",
+            ),
+
             # Hidden targets for callback outputs to maintain strict callback integrity
             html.Div([
                 html.Div(id="epi-sex-ratio"),
@@ -3813,16 +3822,15 @@ def create_dashboard_layout():
 
 
             # =========================================================================
-            # ROW 2: EPIDEMIOLOGY OVER TIME & CARE CASCADE (Side-by-Side 50% | 50%)
+            # ROW 2: EPIDEMIOLOGY OVER TIME & CARE CASCADE
             # =========================================================================
             dbc.Row([
-                # Left 50% (6 cols): Disease Burden Over Time with Filters
                 dbc.Col([
                     dbc.Card([
                         dbc.CardBody([
                             html.Div([
                                 html.H5("Disease Burden Over Time", className="hep-card-title mb-1"),
-                                html.Small("Historical trajectory (1990–2025) with 2015 baseline comparison", className="hep-meta-text d-block mb-3"),
+                                html.Small("Global IHME estimates with a 2015 baseline. Geography, collection year and genotype filters apply to sequence data elsewhere on this page.", className="hep-meta-text d-block mb-3"),
                                 
                                 # Interactive Filter Controls Bar
                                 html.Div([
@@ -3863,9 +3871,10 @@ def create_dashboard_layout():
                             dcc.Loading(dcc.Graph(id="epi-disease-burden-trend-graph", style={"height": "340px"}), type="circle")
                         ], className="p-3")
                     ], className="shadow-sm border-0 bg-white rounded-3 h-100")
-                ], lg=6, className="mb-4 mb-lg-0"),
+                ], width=12),
+            ], className="g-3 mb-4"),
 
-                # Right 50% (6 cols): Diagnosis & Treatment Cascade (2022)
+            dbc.Row([
                 dbc.Col([
                     dbc.Card([
                         dbc.CardBody([
@@ -3876,7 +3885,7 @@ def create_dashboard_layout():
                             dcc.Loading(dcc.Graph(id="epi-cascade-bars-graph", style={"height": "395px"}), type="circle")
                         ], className="p-3")
                     ], className="shadow-sm border-0 bg-white rounded-3 h-100")
-                ], lg=6),
+                ], width=12),
             ], className="g-3 mb-4 align-items-stretch"),
 
 
@@ -3888,43 +3897,37 @@ def create_dashboard_layout():
                 dbc.Col([
                     dbc.Card([
                         dbc.CardBody([
-                            dbc.Row([
-                                dbc.Col([
-                                    html.H5("Disease Burden & Care Response", className="hep-card-title mb-1"),
-                                ], width=True),
-                                dbc.Col([
-                                    html.Div([
-                                        dcc.RadioItems(
-                                            id="epi-map-category",
-                                            options=[
-                                                {"label": "Disease Burden", "value": "burden"},
-                                                {"label": "Program Response", "value": "response"},
-                                            ],
-                                            value="burden",
-                                            className="hep-btn-group me-2",
-                                            inputClassName="btn-check",
-                                            labelClassName="btn btn-outline-secondary btn-sm",
-                                        ),
-                                        dcc.Dropdown(
-                                            id="epi-metric-dropdown",
-                                            options=[
-                                                {"label": "People living with infection", "value": "livingwith_num"},
-                                                {"label": "New infections", "value": "new_infections_num"},
-                                                {"label": "Deaths", "value": "deaths_num"},
-                                                {"label": "Prevalence %", "value": "prevalence_pct"},
-                                                {"label": "Incidence rate", "value": "incidence_rate"},
-                                                {"label": "Mortality rate", "value": "mortality_rate"},
-                                            ],
-                                            value="livingwith_num",
-                                            clearable=False,
-                                            searchable=False,
-                                            className="hep-control-dropdown hep-control-md d-inline-block",
-                                        )
-                                    ], className="d-flex align-items-center flex-wrap gap-2 mb-3")
-                                ], width="auto", className="d-flex align-items-center")
-                            ], className="g-2 align-items-center mb-2"),
-                            dcc.Loading(dcc.Graph(id="gho-burden-map", style={"height": "330px"}), type="circle")
-                        ], className="p-3")
+                            html.H5("Disease Burden & Care Response", className="hep-card-title mb-2"),
+                            html.Div([
+                                dcc.RadioItems(
+                                    id="epi-map-category",
+                                    options=[
+                                        {"label": "Disease Burden", "value": "burden"},
+                                        {"label": "Program Response", "value": "response"},
+                                    ],
+                                    value="burden",
+                                    className="hep-btn-group me-2",
+                                    inputClassName="btn-check",
+                                    labelClassName="btn btn-outline-secondary btn-sm",
+                                ),
+                                dcc.Dropdown(
+                                    id="epi-metric-dropdown",
+                                    options=[
+                                        {"label": "People living with infection", "value": "livingwith_num"},
+                                        {"label": "New infections", "value": "new_infections_num"},
+                                        {"label": "Deaths", "value": "deaths_num"},
+                                        {"label": "Prevalence %", "value": "prevalence_pct"},
+                                        {"label": "Incidence rate", "value": "incidence_rate"},
+                                        {"label": "Mortality rate", "value": "mortality_rate"},
+                                    ],
+                                    value="livingwith_num",
+                                    clearable=False,
+                                    searchable=False,
+                                    className="hep-control-dropdown hep-control-md d-inline-block",
+                                )
+                            ], className="d-flex align-items-center flex-wrap gap-2 mb-3"),
+                            html.Div(build_country_map("gho-burden-map"), className="mt-auto"),
+                        ], className="p-3 d-flex flex-column")
                     ], id="epi-controls-row", className="shadow-sm border-0 bg-white rounded-3 h-100")
                 ], lg=6, className="mb-4 mb-lg-0"),
 
@@ -3936,8 +3939,8 @@ def create_dashboard_layout():
                                 html.H5("Genomic Surveillance Coverage Map", className="hep-card-title mb-1"),
                                 html.Small("Sequences available relative to estimated disease burden", className="hep-meta-text mb-3 d-block"),
                             ]),
-                            dcc.Loading(dcc.Graph(id="epi-coverage-map-graph", style={"height": "330px"}), type="circle")
-                        ], className="p-3")
+                            html.Div(build_country_map("epi-coverage-map-graph"), className="mt-auto"),
+                        ], className="p-3 d-flex flex-column")
                     ], className="shadow-sm border-0 bg-white rounded-3 h-100")
                 ], lg=6),
             ], className="g-3 mb-4 align-items-stretch"),
@@ -4027,7 +4030,7 @@ def create_dashboard_layout():
                     dbc.Card([
                         dbc.CardBody([
                             html.Div([
-                                html.H5("Surveillance Priorities", className="hep-card-title mb-0"),
+                                html.H5("Surveillance Priorities", id="surveillance-priorities-heading", tabIndex=-1, className="hep-card-title mb-0"),
                                 dbc.Button(
                                     "Full Ranking →",
                                     id="epi-btn-goto-priority-tab",
@@ -4036,8 +4039,8 @@ def create_dashboard_layout():
                                 ),
                             ], className="d-flex justify-content-between align-items-center mb-3"),
                             
-                            html.Div(id="hbv-epi-priority-table"),
-                            html.Div(id="hcv-epi-priority-table"),
+                            html.Div(id="hbv-epi-priority-table", className="hep-table-content"),
+                            html.Div(id="hcv-epi-priority-table", className="hep-table-content"),
                         ], className="p-3 d-flex flex-column h-100")
                     ], className="shadow-sm border-0 bg-white rounded-3 h-100")
                 ], lg=5),
@@ -4087,7 +4090,7 @@ def create_dashboard_layout():
                                 ], className="d-flex align-items-center mt-2 mt-sm-0"),
                                 dcc.Download(id="download-epi-data")
                             ], className="mb-3 d-flex justify-content-between align-items-center flex-wrap"),
-                            dcc.Loading(html.Div(id="gho-data-table"), type="circle")
+                            dcc.Loading(html.Div(id="gho-data-table", className="hep-table-content"), type="circle")
                         ], className="p-3")
                     ], className="shadow-sm border-0 bg-white rounded-3 h-100")
                 ], width=12)
@@ -4095,7 +4098,9 @@ def create_dashboard_layout():
         ]),
 
         # === TAB 3: GENOTYPES CONTENT ===
-        html.Div(id="genotypes-content", className="pb-5", style={"display": "none", "paddingBottom": "80px"}, children=[
+        html.Section(id="genotypes-content", className="hep-dashboard-section",
+                     **{"aria-labelledby": "genotypes-heading"}, children=[
+            html.H2("Genotypes", id="genotypes-heading", tabIndex=-1),
             
             # =========================================================================
             # ROW 1: SUMMARY KPIs (4 Compact Cards: 25% | 25% | 25% | 25%)
@@ -4108,7 +4113,7 @@ def create_dashboard_layout():
                             html.Div([
                                 html.Div(
                                     html.I(className="fa-solid fa-dna text-primary fs-4"),
-                                    className="p-2 bg-primary-subtle text-primary rounded-3 me-3 d-flex align-items-center justify-content-center flex-shrink-0",
+                                    className="p-2 hep-kpi-icon bg-primary-subtle text-primary rounded-3 me-3 d-flex align-items-center justify-content-center flex-shrink-0",
                                     style={"width": "44px", "height": "44px"}
                                 ),
                                 html.Div([
@@ -4129,7 +4134,7 @@ def create_dashboard_layout():
                             html.Div([
                                 html.Div(
                                     html.I(className="fa-solid fa-crown text-warning fs-4"),
-                                    className="p-2 bg-warning-subtle text-warning rounded-3 me-3 d-flex align-items-center justify-content-center flex-shrink-0",
+                                    className="p-2 hep-kpi-icon bg-warning-subtle text-warning rounded-3 me-3 d-flex align-items-center justify-content-center flex-shrink-0",
                                     style={"width": "44px", "height": "44px"}
                                 ),
                                 html.Div([
@@ -4150,7 +4155,7 @@ def create_dashboard_layout():
                             html.Div([
                                 html.Div(
                                     html.I(className="fa-solid fa-chart-pie text-info fs-4"),
-                                    className="p-2 bg-info-subtle text-info rounded-3 me-3 d-flex align-items-center justify-content-center flex-shrink-0",
+                                    className="p-2 hep-kpi-icon bg-info-subtle text-info rounded-3 me-3 d-flex align-items-center justify-content-center flex-shrink-0",
                                     style={"width": "44px", "height": "44px"}
                                 ),
                                 html.Div([
@@ -4171,7 +4176,7 @@ def create_dashboard_layout():
                             html.Div([
                                 html.Div(
                                     html.I(className="fa-solid fa-arrow-trend-up text-success fs-4"),
-                                    className="p-2 bg-success-subtle text-success rounded-3 me-3 d-flex align-items-center justify-content-center flex-shrink-0",
+                                    className="p-2 hep-kpi-icon bg-success-subtle text-success rounded-3 me-3 d-flex align-items-center justify-content-center flex-shrink-0",
                                     style={"width": "44px", "height": "44px"}
                                 ),
                                 html.Div([
@@ -4188,6 +4193,37 @@ def create_dashboard_layout():
             ], className="g-3 mb-4"),
 
 
+            dbc.Row([
+                dbc.Col([
+                    dbc.Card([
+                        dbc.CardBody([
+                            html.H3(id="bar-title-main", className="hep-card-title mb-1"),
+                            html.P(
+                                "Percentage uses the total across the displayed genotype categories. "
+                                "Unassigned and undisplayed genotypes are excluded.",
+                                className="hep-meta-text mb-2",
+                            ),
+                            dcc.RadioItems(
+                                id="genotype-bar-display-mode",
+                                options=[
+                                    {"label": "Count", "value": "raw"},
+                                    {"label": "Percentage", "value": "percent"},
+                                    {"label": "Per million", "value": "PerMillion"},
+                                ],
+                                value="raw",
+                                className="hep-btn-group mb-2",
+                                inputClassName="btn-check",
+                                labelClassName="btn btn-outline-secondary btn-sm",
+                            ),
+                            dcc.Loading(
+                                dcc.Graph(id="genotype-bar-chart"),
+                                type="circle"
+                            )
+                        ], className="p-3")
+                    ], className="shadow-sm border-0 bg-white rounded-3 h-100")
+                ], width=12),
+            ], className="g-3 mb-4"),
+
             # =========================================================================
             # ROW 2: GLOBAL GENOTYPE DISTRIBUTION MAP (100% Full Width)
             # =========================================================================
@@ -4195,15 +4231,16 @@ def create_dashboard_layout():
                 dbc.Col([
                     dbc.Card([
                         dbc.CardBody([
-                            html.Div([
-                                html.Div([
-                                    html.H5("Global Genotype Distribution", className="hep-card-title mb-1"),
-                                ]),
-                                html.Div([
+                            dbc.Row([
+                                dbc.Col(
+                                    html.H3("Global Genotype Distribution", className="hep-card-title mb-0"),
+                                ),
+                                dbc.Col(html.Div([
                                     dcc.RadioItems(
                                         id="geno-map-mode",
                                         options=[
                                             {"label": "Dominant Genotype", "value": "dominant"},
+                                            {"label": "Frequency", "value": "frequency"},
                                             {"label": "Diversity Index", "value": "diversity"},
                                         ],
                                         value="dominant",
@@ -4217,12 +4254,17 @@ def create_dashboard_layout():
                                         value="ALL",
                                         clearable=False,
                                         searchable=False,
-                                        className="hep-control-dropdown hep-control-xs d-inline-block",
-                                    )
-                                ], className="d-flex align-items-center flex-wrap gap-2 mt-2 mt-sm-0")
-                            ], className="d-flex justify-content-between align-items-center mb-3 flex-wrap"),
-                            dcc.Loading(dcc.Graph(id="geno-distribution-map-graph", style={"height": "480px"}), type="circle")
-                        ], className="p-3")
+                                        disabled=True,
+                                        className="hep-control-dropdown hep-control-sm",
+                                    ),
+                                ], className="d-flex align-items-center flex-wrap gap-2"), xs=12, lg="auto"),
+                            ], className="align-items-center g-2 mb-1"),
+                            build_country_map("geno-distribution-map-graph"),
+                            html.P(
+                                "Genotype frequencies use sequences with an assigned genotype.",
+                                className="hep-meta-text mb-1",
+                            ),
+                        ], className="px-3 pt-2 pb-2")
                     ], className="shadow-sm border-0 bg-white rounded-3 h-100")
                 ], width=12)
             ], className="mb-4"),
@@ -4320,7 +4362,10 @@ def create_dashboard_layout():
                         dbc.CardBody([
                             html.Div([
                                 html.H5("Recent vs. Historical Genotype Shift", className="hep-card-title mb-1"),
-                                html.Small("Comparing genotype frequencies: Historical (pre-2020) vs Recent (>=2020). Points above diagonal indicate expanding genotypes.", className="hep-meta-text")
+                                html.Small(
+                                    "The dashed line marks no change. Points above it gained share. Hover over a point for genotype details.",
+                                    className="hep-meta-text",
+                                )
                             ], className="mb-3"),
                             dcc.Loading(dcc.Graph(id="geno-scatter-signals-graph", style={"height": "350px"}), type="circle")
                         ], className="p-3")
@@ -4335,7 +4380,7 @@ def create_dashboard_layout():
                                 html.H5("Recent Genotype Signals", className="hep-card-title mb-1"),
                                 html.Small("Genotypes with highest relative shift in recent surveillance", className="hep-meta-text")
                             ], className="mb-3"),
-                            dcc.Loading(html.Div(id="geno-signals-table", style={"minHeight": "300px"}), type="circle")
+                            dcc.Loading(html.Div(id="geno-signals-table", className="hep-table-content", style={"minHeight": "300px"}), type="circle")
                         ], className="p-3 d-flex flex-column h-100")
                     ], className="shadow-sm border-0 bg-white rounded-3 h-100")
                 ], lg=4),
@@ -4343,21 +4388,9 @@ def create_dashboard_layout():
 
 
             # =========================================================================
-            # ROW 6: GENOTYPE DETAIL & COUNTRY MATRIX (100% Full Width)
+            # ROW 6: SEQUENCES BY COUNTRY AND GENOTYPE
             # =========================================================================
             dbc.Row([
-                dbc.Col([
-                    dbc.Card([
-                        dbc.CardBody([
-                            html.H5(id="bar-title-main", className="hep-card-title mb-3"),
-                            dcc.Loading(
-                                dcc.Graph(id="genotype-bar-chart", style={"height": "340px"}),
-                                type="circle"
-                            )
-                        ], className="p-3")
-                    ], className="shadow-sm border-0 bg-white rounded-3 h-100")
-                ], width=6),
-                
                 dbc.Col([
                     dbc.Card([
                         dbc.CardBody([
@@ -4382,17 +4415,24 @@ def create_dashboard_layout():
                                 )
                             ], className="g-2 align-items-center mb-3"),
                             dcc.Loading(
-                                dcc.Graph(id="country-barchart", style={"height": "340px"}),
+                                dcc.Graph(id="country-barchart"),
                                 type="circle"
                             )
                         ], className="p-3")
                     ], className="shadow-sm border-0 bg-white rounded-3 h-100")
-                ], width=6)
+                ], width=12)
             ], className="g-3 mb-4"),
         ]),
 
         # === TAB 4: MUTATIONS CONTENT ===
-        html.Div(id="mutations-content", className="pb-5", style={"display": "none", "paddingBottom": "80px"}, children=[
+        html.Section(id="mutations-content", className="hep-dashboard-section",
+                     **{"aria-labelledby": "mutations-heading"}, hidden=True, children=[
+            html.H2("Mutations", id="mutations-heading", tabIndex=-1),
+            html.P(
+                "These charts show observed sequence variants. Interpretation depends on the "
+                "phenotype, viral genotype and co-occurring mutations.",
+                className="hep-meta-text mb-4",
+            ),
             
             # =========================================================================
             # ROW 1: SUMMARY KPIs (4 Compact Cards: 25% | 25% | 25% | 25%)
@@ -4405,7 +4445,7 @@ def create_dashboard_layout():
                             html.Div([
                                 html.Div(
                                     html.I(className="fa-solid fa-bug text-danger fs-4"),
-                                    className="p-2 bg-danger-subtle text-danger rounded-3 me-3 d-flex align-items-center justify-content-center flex-shrink-0",
+                                    className="p-2 hep-kpi-icon bg-danger-subtle text-danger rounded-3 me-3 d-flex align-items-center justify-content-center flex-shrink-0",
                                     style={"width": "44px", "height": "44px"}
                                 ),
                                 html.Div([
@@ -4426,7 +4466,7 @@ def create_dashboard_layout():
                             html.Div([
                                 html.Div(
                                     html.I(className="fa-solid fa-fire text-warning fs-4"),
-                                    className="p-2 bg-warning-subtle text-warning rounded-3 me-3 d-flex align-items-center justify-content-center flex-shrink-0",
+                                    className="p-2 hep-kpi-icon bg-warning-subtle text-warning rounded-3 me-3 d-flex align-items-center justify-content-center flex-shrink-0",
                                     style={"width": "44px", "height": "44px"}
                                 ),
                                 html.Div([
@@ -4447,7 +4487,7 @@ def create_dashboard_layout():
                             html.Div([
                                 html.Div(
                                     html.I(className="fa-solid fa-globe text-primary fs-4"),
-                                    className="p-2 bg-primary-subtle text-primary rounded-3 me-3 d-flex align-items-center justify-content-center flex-shrink-0",
+                                    className="p-2 hep-kpi-icon bg-primary-subtle text-primary rounded-3 me-3 d-flex align-items-center justify-content-center flex-shrink-0",
                                     style={"width": "44px", "height": "44px"}
                                 ),
                                 html.Div([
@@ -4468,7 +4508,7 @@ def create_dashboard_layout():
                             html.Div([
                                 html.Div(
                                     html.I(className="fa-solid fa-bolt text-success fs-4"),
-                                    className="p-2 bg-success-subtle text-success rounded-3 me-3 d-flex align-items-center justify-content-center flex-shrink-0",
+                                    className="p-2 hep-kpi-icon bg-success-subtle text-success rounded-3 me-3 d-flex align-items-center justify-content-center flex-shrink-0",
                                     style={"width": "44px", "height": "44px"}
                                 ),
                                 html.Div([
@@ -4540,7 +4580,7 @@ def create_dashboard_layout():
                                 ], width="auto", className="ms-auto")
                             ], className="g-2 mb-3 align-items-center"),
 
-                            dcc.Loading(html.Div(id="mutation-details-table"), type="circle")
+                            dcc.Loading(html.Div(id="mutation-details-table", className="hep-table-content"), type="circle")
                         ], className="p-3")
                     ], className="shadow-sm border-0 bg-white rounded-3 h-100")
                 ], width=12)
@@ -4585,7 +4625,7 @@ def create_dashboard_layout():
                                 html.H5("Geographic Distribution", className="hep-card-title mb-1"),
                                 html.Small("Country-level frequency share of mutations", className="hep-meta-text mb-3 d-block")
                             ]),
-                            dcc.Loading(dcc.Graph(id="mut-geo-map-graph", style={"height": "360px"}), type="circle")
+                            build_country_map("mut-geo-map-graph", height="360px"),
                         ], className="p-3")
                     ], className="shadow-sm border-0 bg-white rounded-3 h-100")
                 ], lg=4),
@@ -4654,7 +4694,7 @@ def create_dashboard_layout():
                                 html.H5("High-Priority Mutations", className="hep-card-title mb-1"),
                                 html.Small("Curated antiviral resistance & vaccine escape variants", className="hep-meta-text mb-3 d-block")
                             ]),
-                            dcc.Loading(html.Div(id="mut-priority-table", style={"minHeight": "300px"}), type="circle")
+                            dcc.Loading(html.Div(id="mut-priority-table", className="hep-table-content", style={"minHeight": "300px"}), type="circle")
                         ], className="p-3 d-flex flex-column h-100")
                     ], className="shadow-sm border-0 bg-white rounded-3 h-100")
                 ], lg=4),
@@ -4686,7 +4726,7 @@ def create_dashboard_layout():
                                 html.H5("Co-Occurring Mutations", className="hep-card-title mb-1"),
                                 html.Small("Frequent mutation pairs co-detected in single genomes", className="hep-meta-text mb-3 d-block")
                             ]),
-                            dcc.Loading(html.Div(id="mut-cooccurrence-table", style={"minHeight": "300px"}), type="circle")
+                            dcc.Loading(html.Div(id="mut-cooccurrence-table", className="hep-table-content", style={"minHeight": "300px"}), type="circle")
                         ], className="p-3 d-flex flex-column h-100")
                     ], className="shadow-sm border-0 bg-white rounded-3 h-100")
                 ], lg=4),
@@ -4984,55 +5024,15 @@ def update_indicators(filtered_json, selected_virus):
     Output("dashboard-page-title", "children"),
     Output("dashboard-page-subtitle", "children"),
     Input("selected-virus", "data"),
-    Input("active-tab-store", "data"),         # ← REPLACES the 4 style Inputs
-    Input("filtered-store", "data"),
 )
-def update_dashboard_heading(virus, active_tab, filtered_json):
+def update_dashboard_heading(virus):
     virus = virus or "HBV"
     virus_label = {
         "HBV": "Hepatitis B",
         "HCV": "Hepatitis C",
         "HEV": "Hepatitis E",
     }.get(virus, virus)
-
-    section_map = {
-        "mutations":    "Mutations",
-        "epidemiology": "Epidemiology",
-        "user-seq":     "My Sequences",
-    }
-    section = section_map.get(active_tab, "Overview")
-
-    df = _df_from_json(filtered_json)
-    sequence_count = len(df) if df is not None and not df.empty else 0
-
-    data = get_data_store()
-    if virus == "HBV":
-        mut_df = data.get("hbv_mut", pd.DataFrame())
-    elif virus == "HCV":
-        mut_df = data.get("hcv_mut", pd.DataFrame())
-    else:
-        mut_df = data.get("hev_mut", pd.DataFrame())
-    mutation_count = mut_df["mutation"].nunique() if not mut_df.empty and "mutation" in mut_df.columns else 0
-
-    title = f"{virus_label} {section}"
-    if section == "Overview":
-        last_updated = "2026-08-02"
-        if df is not None and not df.empty:
-            for dcol in ["Release_Date", "Collection_Date", "Date", "date", "created_at"]:
-                if dcol in df.columns:
-                    valid_dates = pd.to_datetime(df[dcol], errors="coerce").dropna()
-                    if not valid_dates.empty:
-                        last_updated = valid_dates.max().strftime("%Y-%m-%d")
-                        break
-        subtitle = f"Last updated: {last_updated}"
-    elif section == "Mutations":
-        subtitle = f"{mutation_count:,} detected mutation markers · {sequence_count:,} filtered sequences"
-    elif section == "Epidemiology":
-        subtitle = "Burden, prevalence, incidence, deaths, and sequencing coverage"
-    else:
-        subtitle = "Upload or analyze your own sequences"
-
-    return title, subtitle
+    return f"{virus_label} surveillance", "Genome sequences, disease burden and genotype distribution."
 
 
 @callback(
@@ -5063,36 +5063,6 @@ def update_priority_insight(gap_json, virus):
     
     return countries_list, reason
     
-@callback(
-    Output("tab-epidemiology", "n_clicks", allow_duplicate=True),
-    Output("tab-mutations", "n_clicks", allow_duplicate=True),
-    Input("btn-quick-forecast", "n_clicks"),
-    Input("btn-quick-priority", "n_clicks"),
-    Input("btn-quick-timeline", "n_clicks"),
-    prevent_initial_call=True
-)
-def navigate_from_quick_buttons(forecast_clicks, priority_clicks, timeline_clicks):
-    ctx = callback_context
-    if not ctx.triggered:
-        return dash.no_update, dash.no_update
-    
-    trigger = ctx.triggered[0]
-    val = trigger.get('value')
-    if val is None or val == 0:
-        return dash.no_update, dash.no_update
-        
-    button_id = trigger['prop_id'].split('.')[0]
-    
-    if button_id == "btn-quick-forecast":
-        return 1, dash.no_update  # Navigate to epidemiology tab
-    elif button_id == "btn-quick-timeline":
-        return dash.no_update, 1  # Navigate to mutations tab
-    elif button_id == "btn-quick-priority":
-        # Could create a new tab or use existing
-        return 1, dash.no_update  # Navigate to epidemiology tab for now
-    
-    return dash.no_update, dash.no_update
-
 # === FIGURE CALLBACKS ==============================================================
 @callback(
     [Output("mutation-section-title", "children"),
@@ -5657,13 +5627,40 @@ def render_line(filtered_json, virus):
     return make_line_trend(df, selected_virus), f"{selected_virus.upper()} Whole Genomes Per Year"
 
 
+@callback(
+    Output("epi-sequence-counts", "figure"),
+    Input("filtered-store", "data"),
+)
+def render_collection_year_counts(filtered_json):
+    df = _df_from_json(filtered_json)
+    if df.empty or "Year" not in df:
+        return _empty_plot("No sequence records match the current filters")
+    years = pd.to_numeric(df["Year"], errors="coerce").dropna()
+    if years.empty:
+        return _empty_plot("No collection years are available")
+    counts = years.astype(int).value_counts().sort_index()
+    counts = counts.reindex(range(int(counts.index.min()), int(counts.index.max()) + 1), fill_value=0)
+    fig = go.Figure(go.Bar(
+        x=counts.index.tolist(),
+        y=counts.tolist(),
+        hovertemplate="%{x}: %{y:,} sequence records<extra></extra>",
+    ))
+    fig.update_layout(
+        xaxis_title="Collection year",
+        yaxis_title="Sequence records",
+        yaxis_rangemode="tozero",
+        margin=dict(t=12, r=16, b=45, l=55),
+    )
+    return fig
+
+
 # - genotype bar -
 @callback(
     Output("genotype-bar-chart", "figure"),
     Output("bar-title-main", "children"),
     Input("filtered-store", "data"),
     Input("selected-virus", "data"),
-    Input("display-mode", "value"),
+    Input("genotype-bar-display-mode", "value"),
 )
 def render_genotype_bar(filtered_json, virus, display_mode):
     df = _df_from_json(filtered_json)
@@ -5679,7 +5676,7 @@ def render_genotype_bar(filtered_json, virus, display_mode):
         selected_virus=(virus or "HBV").upper(),
         display_mode=(display_mode or "raw"),
     )
-    return fig, f"Total {(virus or 'HBV').upper()} Sequences by genotype"
+    return fig, f"{(virus or 'HBV').upper()} sequences by genotype"
 
 # - Map callback with three distinct modes -
 @callback(
@@ -5915,16 +5912,14 @@ def render_mutation_bar(filtered_json, selected_filter, virus):
 
 # === TAB NAVIGATION CALLBACKS ===
 # === TAB NAVIGATION CALLBACKS ===
-@callback(
-    Output("tab-overview", "className"),
-    Output("tab-epidemiology", "className"),
-    Output("tab-genotypes", "className"),
-    Output("tab-mutations", "className"),
-    Output("tab-user-seq", "className"),
+dash.clientside_callback(
+    dash.ClientsideFunction(namespace="surveillance", function_name="navigate"),
+    Output("overview-content", "hidden"),
+    Output("epidemiology-content", "hidden"),
+    Output("genotypes-content", "hidden"),
+    Output("mutations-content", "hidden"),
+    Output("user-seq-content", "style"),
     Output("tab-mutations", "disabled"),
-    Output("active-tab-store", "data"),
-    
-    # Inputs
     Input("tab-overview", "n_clicks"),
     Input("tab-epidemiology", "n_clicks"),
     Input("tab-genotypes", "n_clicks"),
@@ -5932,81 +5927,9 @@ def render_mutation_bar(filtered_json, selected_filter, virus):
     Input("tab-user-seq", "n_clicks"),
     Input("btn-goto-priority-tab", "n_clicks"),
     Input("selected-virus", "data"),
-    State("url", "pathname"),
-    prevent_initial_call=True
+    State("mutations-content", "hidden"),
+    State("user-seq-content", "style"),
 )
-def update_tab_highlights(overview_clicks, epidemiology_clicks, genotypes_clicks,
-                          mutations_clicks, user_seq_clicks, priority_goto_clicks, selected_virus, pathname):
-    ctx = callback_context
-    mutations_disabled = selected_virus == "HEV" if selected_virus else False
-
-    if pathname not in ["/", "/dashboard"]:
-        return ("hep-section-tab-btn", "hep-section-tab-btn", "hep-section-tab-btn",
-                "hep-section-tab-btn" + (" disabled" if mutations_disabled else ""),
-                "hep-section-tab-btn", mutations_disabled, "overview")
-
-    trigger_id = ctx.triggered_id
-    active_tab = "overview"
-    if trigger_id == "tab-overview":
-        active_tab = "overview"
-    elif trigger_id in ["tab-epidemiology", "btn-goto-priority-tab"]:
-        active_tab = "epidemiology"
-    elif trigger_id == "tab-genotypes":
-        active_tab = "genotypes"
-    elif trigger_id == "tab-mutations" and not mutations_disabled:
-        active_tab = "mutations"
-    elif trigger_id == "tab-user-seq":
-        active_tab = "user-seq"
-    else:
-        active_tab = "overview"
-
-    classes = []
-    for t in ["overview", "epidemiology", "genotypes", "mutations", "user-seq"]:
-        if t == "mutations" and mutations_disabled:
-            classes.append("hep-section-tab-btn disabled")
-        elif t == active_tab:
-            classes.append("hep-section-tab-btn active")
-        else:
-            classes.append("hep-section-tab-btn")
-
-    return (*classes, mutations_disabled, active_tab)
-
-
-# Client-side tab switching callback
-dash.clientside_callback(
-    """
-    function(activeTab, pathname, overviewId) {
-        if (pathname !== "/" && pathname !== "/dashboard") {
-            return [
-                {"display": "none"}, {"display": "none"}, {"display": "none"}, {"display": "none"}, {"display": "none"}
-            ];
-        }
-        
-        const showBlock = {"display": "block"};
-        const hide = {"display": "none"};
-        const active = activeTab || "overview";
-        
-        return [
-            active === "overview" ? showBlock : hide,
-            active === "epidemiology" ? showBlock : hide,
-            active === "genotypes" ? showBlock : hide,
-            active === "mutations" ? showBlock : hide,
-            active === "user-seq" ? showBlock : hide
-        ];
-    }
-    """,
-    Output("overview-content", "style"),
-    Output("epidemiology-content", "style"),
-    Output("genotypes-content", "style"),
-    Output("mutations-content", "style"),
-    Output("user-seq-content", "style"),
-    Input("active-tab-store", "data"),
-    Input("url", "pathname"),
-    Input("overview-content", "id"),
-    prevent_initial_call=True
-)
-
-
 
 
 def create_mutation_type_pie_chart(type_counts, virus):
@@ -7220,7 +7143,9 @@ def update_gho_burden_map(virus, metric, regions, countries):
         locations=locations,
         locationmode="country names",
         z=bins,
-        colorscale=_stepped_colorscale(step_colors) if step_colors else "YlOrRd",
+        zmin=-0.5 if step_colors else None,
+        zmax=len(step_colors) - 0.5 if step_colors else None,
+        colorscale=_stepped_colorscale(step_colors) if step_colors else MAP_COLOR_SCALE,
         showscale=False,
         marker_line_color="rgba(0,0,0,0.3)",
         marker_line_width=0.5,
@@ -7249,7 +7174,7 @@ def update_gho_burden_map(virus, metric, regions, countries):
         xaxis=dict(visible=False, showgrid=False, zeroline=False),
         yaxis=dict(visible=False, showgrid=False, zeroline=False),
     )
-    return fig
+    return _place_legend_below_map(fig)
 
 
 @callback(
@@ -7820,15 +7745,16 @@ def update_epi_coverage_map(virus, regions, countries, filtered_json):
     ctry_counts = df.groupby("Country_standard").size().reset_index(name="Metric_raw")
     geno_counts = df.groupby(["Country_standard", "genotype"]).size().reset_index(name="Count") if "genotype" in df.columns else pd.DataFrame()
     
-    return create_world_map(
+    fig = create_world_map(
         country_data=ctry_counts,
         country_genotype_counts=geno_counts,
         coord_lookup=data["coord_lookup"],
         virus_type=v,
         display_mode="raw",
         map_title="Sequence Count Map",
-        height=330
+        height=330,
     )
+    return _place_legend_below_map(fig)
 
 
 @callback(
@@ -7930,7 +7856,6 @@ def download_priority_table(n_clicks, priority_json, virus):
     Output("year-range-slider", "value", allow_duplicate=True),
     Output("year-range-slider", "marks"),
     Output('continent-dropdown', 'options'),
-    Output('country-dropdown', 'options'),
     Output('genotype-dropdown', 'options'),
     Input("selected-virus", "data"),
     prevent_initial_call='initial_duplicate'
@@ -7948,24 +7873,55 @@ def init_controls(virus):
         base = data['hbv_data']
     
     if base.empty:
-        return 1963, 2024, [1963, 2024], {}, [], [], []
+        return 1963, 2024, [1963, 2024], {}, [], []
     
     y0, y1 = int(base["Year"].min()), int(base["Year"].max())
     
-    # Generate year marks dynamically
     marks = {y0: str(y0), y1: str(y1)}
-    start_decade = ((y0 // 10) + 1) * 10
-    for y in range(start_decade, y1, 10):
-        if y - y0 >= 3 and y1 - y >= 3:
-            marks[y] = str(y)
-            
-    # sort keys
-    marks = {k: marks[k] for k in sorted(marks.keys())}
+    if y1 - y0 >= 20:
+        midpoint_decade = round((y0 + y1) / 20) * 10
+        marks[midpoint_decade] = str(midpoint_decade)
     
     cont_opts = [{"label": r, "value": r} for r in sorted(base["WHO_Regions"].dropna().unique()) if r!="Unknown"]
-    country_opts = [{"label": c, "value": c} for c in sorted(base["Country_standard"].dropna().unique()) if c!="Unknown"]
     geno_opts = [{"label": g, "value": g} for g in sorted(base["genotype"].dropna().unique())]
-    return y0, y1, [y0, y1], marks, cont_opts, country_opts, geno_opts
+    return y0, y1, [y0, y1], marks, cont_opts, geno_opts
+
+
+@callback(
+    Output("country-dropdown", "options"),
+    Output("country-dropdown", "value"),
+    inputs={
+        "virus": Input("selected-virus", "data"),
+        "regions": Input("continent-dropdown", "value"),
+        "map_clicks": {map_id: Input(map_id, "clickData") for map_id in COUNTRY_MAP_IDS},
+        "clear_clicks": Input({"type": "clear-map-country", "map": ALL}, "n_clicks"),
+        "selected_countries": State("country-dropdown", "value"),
+    },
+)
+def update_country_options(virus, regions, map_clicks, clear_clicks, selected_countries):
+    data = get_data_store()
+    base = data.get(f"{(virus or 'HBV').lower()}_data", data["hbv_data"])
+    countries = []
+    if not base.empty:
+        if regions:
+            base = base.loc[base["WHO_Regions"].isin(regions)]
+        names = base["Country_standard"].dropna()
+        countries = sorted(names[names != "Unknown"].unique())
+
+    options = [{"label": country, "value": country} for country in countries]
+    available = set(countries)
+    selected = selected_countries or []
+    retained = [country for country in selected if country in available]
+    trigger = callback_context.triggered_id
+    if isinstance(trigger, dict) and trigger.get("type") == "clear-map-country" and any(clear_clicks):
+        retained = []
+    elif isinstance(trigger, str) and trigger in map_clicks:
+        for point in (map_clicks[trigger] or {}).get("points", []):
+            country = point.get("location") or point.get("customdata")
+            if isinstance(country, str) and country in available:
+                retained = [] if selected == [country] else [country]
+                break
+    return options, retained if retained != selected else dash.no_update
 
 
 @callback(
@@ -8790,6 +8746,14 @@ def update_genotype_kpi_summary(filtered_json, virus):
 
 
 @callback(
+    Output("geno-map-genotype-filter", "disabled"),
+    Input("geno-map-mode", "value"),
+)
+def update_genotype_map_filter_state(mode):
+    return mode != "frequency"
+
+
+@callback(
     Output("geno-distribution-map-graph", "figure"),
     Input("filtered-store", "data"),
     Input("selected-virus", "data"),
@@ -8801,7 +8765,10 @@ def update_geno_distribution_map(filtered_json, virus, map_mode, selected_gt):
     if df.empty or "Country_standard" not in df.columns or "genotype" not in df.columns:
         return _empty_world("No genotype geographic data available")
         
-    df_valid = df[df["genotype"].notna() & (df["genotype"] != "Unknown") & df["Country_standard"].notna()].copy()
+    df_valid = df.dropna(subset=["genotype", "Country_standard"])
+    df_valid = df_valid.loc[
+        df_valid["genotype"].ne("Unknown") & df_valid["Country_standard"].ne("Unknown")
+    ]
     if df_valid.empty:
         return _empty_world("No genotype geographic data available")
         
@@ -8820,34 +8787,34 @@ def update_geno_distribution_map(filtered_json, virus, map_mode, selected_gt):
         ctry_dom = df_valid.groupby("Country_standard")["genotype"].apply(get_dom_stats).unstack().reset_index()
         unique_gts = sorted(ctry_dom["genotype"].unique())
         
-        # Color scale index
-        gt_to_idx = {g: i for i, g in enumerate(unique_gts)}
-        ctry_dom["z_value"] = ctry_dom["genotype"].map(gt_to_idx)
-        
-        colors = _distinct_hue_colors(max(len(unique_gts), 1))
-        custom_scale = []
-        n_colors = len(unique_gts)
-        for i, col in enumerate(colors):
-            low = i / max(1, n_colors)
-            high = (i + 1) / max(1, n_colors)
-            custom_scale.append([low, col])
-            custom_scale.append([high, col])
-            
-        fig.add_trace(go.Choropleth(
-            locations=ctry_dom["Country_standard"],
-            locationmode="country names",
-            z=ctry_dom["z_value"],
-            colorscale=custom_scale if len(unique_gts) > 1 else [[0, colors[0]], [1, colors[0]]],
-            showscale=False,
-            customdata=np.stack((ctry_dom["genotype"], ctry_dom["pct"], ctry_dom["count"], ctry_dom["total"]), axis=-1),
-            hovertemplate="<b>%{location}</b><br>Dominant Genotype: <b>%{customdata[0]}</b><br>Genotype Frequency: <b>%{customdata[1]:.1f}%</b> (%{customdata[2]}/%{customdata[3]} seqs)<extra></extra>",
-            text=ctry_dom["genotype"],
-            marker_line_color="rgba(0,0,0,0.2)",
-            marker_line_width=0.5,
-        ))
-        
+        palette = {
+            "HBV": HBV_GENOTYPE_COLORS,
+            "HCV": HCV_GENOTYPE_COLORS,
+            "HEV": HEV_GENOTYPE_COLORS,
+        }.get(virus, HBV_GENOTYPE_COLORS)
+        fallback_colors = _distinct_hue_colors(len(unique_gts))
+
+        for genotype, fallback in zip(unique_gts, fallback_colors):
+            countries = ctry_dom.loc[ctry_dom["genotype"].eq(genotype)]
+            color = palette.get(genotype, fallback)
+            fig.add_trace(go.Choropleth(
+                name=genotype,
+                locations=countries["Country_standard"],
+                locationmode="country names",
+                z=[0] * len(countries),
+                zmin=0,
+                zmax=1,
+                colorscale=[[0, color], [1, color]],
+                showscale=False,
+                showlegend=True,
+                customdata=countries[["genotype", "pct", "count", "total"]].to_numpy(dtype=object),
+                hovertemplate="<b>%{location}</b><br>Dominant Genotype: <b>%{customdata[0]}</b><br>Genotype Frequency: <b>%{customdata[1]:.1f}%</b> (%{customdata[2]}/%{customdata[3]} seqs)<extra></extra>",
+                marker_line_color="rgba(0,0,0,0.2)",
+                marker_line_width=0.5,
+            ))
+
     elif map_mode == "frequency":
-        if selected_gt and str(selected_gt).upper() != "ALL":
+        if selected_gt in df_valid["genotype"].values:
             # Frequency of selected genotype per country
             target_gt = selected_gt
             counts = df_valid.groupby("Country_standard").agg(
@@ -8871,14 +8838,17 @@ def update_geno_distribution_map(filtered_json, virus, map_mode, selected_gt):
             locations=counts["Country_standard"],
             locationmode="country names",
             z=counts["freq_pct"],
-            colorscale="Teal",
+            zmin=0,
+            zmax=100,
+            colorscale=MAP_COLOR_SCALE,
             colorbar=dict(
                 title=dict(text=c_title, side="top", font=dict(size=10, color="#334155")),
                 orientation="h",
-                x=0.20,
-                xanchor="left",
-                y=0.01,
-                len=0.26,
+                x=0.5,
+                xanchor="center",
+                y=-0.02,
+                yanchor="top",
+                len=0.55,
                 thickness=10,
                 tickfont=dict(size=8, color="#475569")
             ),
@@ -8899,14 +8869,15 @@ def update_geno_distribution_map(filtered_json, virus, map_mode, selected_gt):
             locations=ctry_div["Country_standard"],
             locationmode="country names",
             z=ctry_div["shannon"],
-            colorscale="Viridis",
+            colorscale=MAP_COLOR_SCALE,
             colorbar=dict(
                 title=dict(text="Shannon Index (H')", side="top", font=dict(size=10, color="#334155")),
                 orientation="h",
-                x=0.20,
-                xanchor="left",
-                y=0.01,
-                len=0.26,
+                x=0.5,
+                xanchor="center",
+                y=-0.02,
+                yanchor="top",
+                len=0.55,
                 thickness=10,
                 tickfont=dict(size=8, color="#475569")
             ),
@@ -8925,9 +8896,9 @@ def update_geno_distribution_map(filtered_json, virus, map_mode, selected_gt):
         domain=dict(x=[0, 1], y=[0, 1]),
     )
     fig.update_layout(
-        height=460, margin=dict(t=30, b=0, l=0, r=0), paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)"
+        margin=dict(t=0, b=0, l=0, r=0), paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)"
     )
-    return fig
+    return _place_legend_below_map(apply_heptracker_figure_style(fig), height=480)
 
 
 @callback(
@@ -9029,7 +9000,7 @@ def update_geno_signals(filtered_json, virus):
     hist_props = (hist_df["genotype"].value_counts() / len(hist_df) * 100) if not hist_df.empty else pd.Series(dtype=float)
     rec_props = (rec_df["genotype"].value_counts() / len(rec_df) * 100) if not rec_df.empty else pd.Series(dtype=float)
     
-    all_gts = sorted(list(set(hist_props.index).union(set(rec_props.index))))
+    all_gts = sorted(set(hist_props[hist_props > 0].index) | set(rec_props[rec_props > 0].index))
     
     signals_data = []
     for g in all_gts:
@@ -9057,26 +9028,37 @@ def update_geno_signals(filtered_json, virus):
     # Diagonal reference y=x
     fig_scatter.add_trace(go.Scatter(
         x=[0, max_val], y=[0, max_val],
-        mode="lines", name="No Change (y=x)",
+        mode="lines", showlegend=False, hoverinfo="skip",
         line=dict(color="rgba(148,163,184,0.5)", dash="dash")
     ))
     
     if not sig_df.empty:
         fig_scatter.add_trace(go.Scatter(
-            x=sig_df["Historical %"],
-            y=sig_df["Recent %"],
-            mode="markers+text",
-            text=sig_df["Genotype"],
-            textposition="top center",
+            x=sig_df["Genotype"].map(hist_props).fillna(0),
+            y=sig_df["Genotype"].map(rec_props).fillna(0),
+            mode="markers",
+            customdata=sig_df["Genotype"],
+            showlegend=False,
             marker=dict(
                 size=12,
                 color=sig_df["Shift %"],
                 colorscale="Tropic",
                 showscale=True,
-                colorbar=dict(title=dict(text="Shift %", side="top"))
+                colorbar=dict(title=dict(text="Shift (pp)", side="top"), thickness=12, x=1.02),
             ),
-            hovertemplate="<b>Genotype %{text}</b><br>Historical Share: %{x:.1f}%<br>Recent Share: %{y:.1f}%<br>Shift: %{marker.color:+.1f}%<extra></extra>"
+            hovertemplate="<b>Genotype %{customdata}</b><br>Historical Share: %{x:.2f}%<br>Recent Share: %{y:.2f}%<br>Shift: %{marker.color:+.1f} percentage points<extra></extra>",
         ))
+        prominent = sig_df.loc[sig_df["Shift %"].abs() >= 1]
+        shifts = prominent["Shift %"].abs().tolist()
+        _label_declutter(
+            fig_scatter,
+            prominent["Genotype"].map(hist_props).fillna(0).tolist(),
+            prominent["Genotype"].map(rec_props).fillna(0).tolist(),
+            prominent["Genotype"].tolist(),
+            top_n=4,
+            min_gap_frac=0.18,
+            y_key=shifts.__getitem__,
+        )
         
     fig_scatter.update_layout(
         height=350, margin=dict(t=30, b=40, l=50, r=20),
@@ -9218,7 +9200,7 @@ def update_mut_geo_map(filtered_json, virus):
         locations=ctry_muts["Country_standard"],
         locationmode="country names",
         z=ctry_muts["total_mutations"],
-        colorscale="Purples",
+        colorscale=MAP_COLOR_SCALE,
         colorbar=dict(title=dict(text="Mutations", side="top", font=dict(size=10)), orientation="h", x=0.02, y=0.02, len=0.34, thickness=8, tickfont=dict(size=8)),
         hovertemplate="<b>%{location}</b><br>Detected Mutations: <b>%{z:,}</b><br>Unique Variants: <b>%{text:,}</b><extra></extra>",
         text=ctry_muts["unique_mutations"],
@@ -9236,7 +9218,8 @@ def update_mut_geo_map(filtered_json, virus):
         domain=dict(x=[0, 1], y=[0, 1]),
     )
     fig.update_layout(
-        height=230, margin=dict(t=10, b=0, l=0, r=0), paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)"
+        height=230, dragmode="pan", margin=dict(t=10, b=0, l=0, r=0),
+        paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
     )
     return fig
 

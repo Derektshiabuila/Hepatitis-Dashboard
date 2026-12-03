@@ -182,7 +182,6 @@ app.layout = html.Div(
         dcc.Location(id="url", refresh=False),
         dcc.Store(id="selected-virus", data="HBV"),
         dcc.Store(id="dashboard-active-page-store", data=True),
-        dcc.Store(id="active-tab-store", data="overview"),
         
         html.Div(
             className="app-shell-layout w-100 p-0 m-0",

@@ -70,7 +70,12 @@ def get_genotype_color(virus: str, genotype: str) -> str:
         return palette[pref_g]
         
     clean = re.sub(r'^(HBV|HCV|HEV|Genotype)[-_\s]*', '', g, flags=re.IGNORECASE)
+    if clean.casefold() == "recombinant":
+        return palette["Recombinant"]
     base_char = clean[0].upper() if clean else ""
+    base_color = palette.get(f"{v}-{base_char}")
+    if base_color:
+        return base_color
     if base_char in _GENOTYPE_COLOR_LOOKUP:
         return _GENOTYPE_COLOR_LOOKUP[base_char]
         
@@ -160,6 +165,7 @@ def user_seq_tab_content():
     """
     return html.Div(
         id="user-seq-content",
+        tabIndex=-1,
         style={"display": "none"},
         children=[
 
