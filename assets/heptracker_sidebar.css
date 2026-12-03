@@ -583,10 +583,10 @@ div[class*="-Input"] input { color: var(--text) !important; }
 
 /* ── DASH_TABLE CHROME ──────────────────────────────────────── */
 .dash-spreadsheet-container, .dash-table-container {
-  background: var(--panel) !important;
+  background: var(--dashboard-content-surface, var(--panel)) !important;
 }
 .dash-spreadsheet td, .dash-spreadsheet th {
-  background: var(--panel) !important;
+  background: var(--dashboard-content-surface, var(--panel)) !important;
   color: var(--text) !important;
   border-color: var(--border) !important;
 }
@@ -1768,6 +1768,7 @@ div[class*="-multiValue"] div[class*="-multiValue__remove"]:hover {
   --bg-light: #427AA1;
   --dashboard-heading: #064789;
   --dashboard-plot-card: #EBF2FA;
+  --dashboard-content-surface: #FFFFFF;
 }
 
 #hep-dashboard-shell-container #hep-header-bar {
@@ -1789,6 +1790,14 @@ div[class*="-multiValue"] div[class*="-multiValue__remove"]:hover {
 
 .hep-dashboard-shell .card:has(.dash-graph, .hep-table-content, .dash-table-container, table) {
   background: var(--dashboard-plot-card) !important;
+}
+
+.hep-dashboard-shell .card .dash-graph {
+  background: var(--dashboard-content-surface);
+}
+
+.hep-dashboard-shell .card .table {
+  --bs-table-bg: var(--dashboard-content-surface);
 }
 
 .hep-dashboard-masthead,
